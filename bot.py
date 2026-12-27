@@ -1,9 +1,12 @@
 import logging
 import os
 import requests
+from datetime import time
+from zoneinfo import ZoneInfo
 from telegram import Update
 from telegram.ext import filters, MessageHandler, ApplicationBuilder, ContextTypes, CommandHandler
 
+CHECKIN_TIME = time(hour=21, minute=12, tzinfo=ZoneInfo("Europe/Berlin"))
 BOT_TOKEN = os.environ.get('BOT_TOKEN')
 CHAT_ID = int(os.environ.get('CHAT_ID'))
 
@@ -31,6 +34,20 @@ def claim():
   r = requests.post(claim_URL, cookies=cookies, json=body, timeout=10)
   return r.json() 
 
+def do_checkin():
+  info = get_info()
+  if info['retcode'] != 0:
+    return info['message']
+  if info['data']['is_sign']:
+    return f"You already logged in today, server date: {info['data']['today']}"
+  else:
+    claim_msg = claim()
+    if claim_msg['retcode'] != 0: 
+      return claim_msg['message']
+    if claim_msg['data']['gt_result']['risk_code'] != 0:
+      return f"Captcha is needed, please claim in browser: 'https://act.hoyolab.com/ys/event/signin-sea-v3/index.html?act_id=e202102251931481'"
+    return f"I successfully claimed your rewards"
+
 ### Async functions
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -46,27 +63,18 @@ async def unknown(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def checkin(update: Update, context: ContextTypes.DEFAULT_TYPE):
   if update.effective_chat.id != CHAT_ID: return
-  info = get_info()
-  if info['retcode'] != 0:
-    await context.bot.send_message(chat_id=CHAT_ID, text=info['message']) #CHAT_ID because this is only for my chat
-    return
-  if info['data']['is_sign']:
-    await context.bot.send_message(chat_id=CHAT_ID, text=f"You already logged in today, server date: {info['data']['today']}")
-  else:
-    claim_msg = claim()
-    if claim_msg['retcode'] != 0: 
-      await context.bot.send_message(chat_id=CHAT_ID, text=claim_msg['message'])
-      return
-    if claim_msg['data']['gt_result']['risk_code'] != 0:
-      await context.bot.send_message(chat_id=CHAT_ID, text=f"Captcha is needed, please claim in browser: 'https://act.hoyolab.com/ys/event/signin-sea-v3/index.html?act_id=e202102251931481'")
-      return
-    await context.bot.send_message(chat_id=CHAT_ID, text=f"I successfully claimed your rewards")
+  await context.bot.send_message(chat_id=CHAT_ID, text=do_checkin())
+
+async def callback_checkin(context: ContextTypes.DEFAULT_TYPE):
+  await context.bot.send_message(chat_id=CHAT_ID, text=do_checkin())
 
 if __name__ == '__main__':
   application = ApplicationBuilder().token(BOT_TOKEN).build()
+  job_queue = application.job_queue
 
   start_handler = CommandHandler('start', start)
   checkin_handler = CommandHandler('checkin', checkin)
+  job_daily = job_queue.run_daily(callback_checkin, time=CHECKIN_TIME)
   unknown_handler = MessageHandler(filters.COMMAND, unknown)
 
   application.add_handler(start_handler)
